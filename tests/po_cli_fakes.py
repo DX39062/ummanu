@@ -5,6 +5,7 @@ Each fake logs its argv, cwd, stdin, `$UMMANU_PO_SESSION` and `$UMMANU_PO_REQUES
 changes behaviour on words in the owner's message:
 `SLEEP` keeps the turn running with a child in its process group, `GATE` keeps it running until the
 file `$FAKE_LOG.gate` exists, `FAIL` exits non-zero, `SILENT` exits zero without a final answer,
+`RECONNECT` makes Codex report a retry and continue, and
 `NOPERSIST` makes Claude save no conversation. While the file `$FAKE_LOG.quota-<cli>` exists, that
 CLI refuses every turn with its provider's own spent-usage-limit message, as the real one does; Codex's
 names a reset (`codex_quota_wall`) three days after the refusal, so it never expires with the calendar.
@@ -140,6 +141,9 @@ resume = argv[:2] == ["exec", "resume"]
 thread = argv[-2] if resume else "019a-fake-thread"
 out = argv[argv.index("-o") + 1]
 print(json.dumps({"type": "thread.started", "thread_id": thread}), flush=True)
+if "RECONNECT" in prompt:
+    message = "Reconnecting... 1/5 (unexpected status 503 Service Unavailable)"
+    print(json.dumps({"type": "error", "message": message}), flush=True)
 if os.path.exists(log + ".quota-codex"):
     message = codex_quota_message(time.time())
     print(json.dumps({"type": "error", "message": message}), flush=True)

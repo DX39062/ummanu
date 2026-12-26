@@ -407,6 +407,7 @@ with no batch; a standing automation at the start of its next tick.
    A PO turn launches on the first account of its CLI not held red and keeps its conversation.
    The resource recorded red is the account the turn ran on.
    The summary is the CLI's final error, not a retry notice before it.
+   Stopping a PO turn leaves account readiness unchanged, even if the CLI reported a retry earlier.
 4. One card comment and the tick outcome (`worker-provider-fallback` / `review-provider-fallback`) name
    the head, the resource, the error summary (secrets and request identifiers removed), when the resource
    comes back and the head switched to (`switched_to`). A fallback that puts the reviewer in the worker's
