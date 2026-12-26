@@ -15,9 +15,17 @@ from pathlib import Path
 from unittest import mock
 
 from tests.owner_event_fakes import FakeOwnerEvents
-from tests.po_cli_fakes import FAKE_CLAUDE, FAKE_CODEX, SETTLE_SECONDS, kill_live_turns, unscoped_test_launch
+from tests.po_cli_fakes import (
+    FAKE_CLAUDE,
+    FAKE_CODEX,
+    SETTLE_SECONDS,
+    eventually,
+    kill_live_turns,
+    unscoped_test_launch,
+)
 from tests.po_fake_store import FakeBoard, FakePoStore
 from ummanu.board.owner_events import NEEDS_OWNER, NOTICE, PO_SESSION_MOVED, PO_SESSION_MOVED_ACCOUNT
+from ummanu.head_health import HeadHealth
 from ummanu.po import store as po_store
 from ummanu.po.runner import PoRunner, RunnerError
 from ummanu.po.service import PoService
@@ -121,6 +129,19 @@ class PoCodexHomeTests(unittest.TestCase):
         self.assertEqual(recorded["status"], "unauthenticated")
         self.assertIn("401 Unauthorized: Missing bearer", recorded["reason"])
         self.assertNotIn("Reconnecting", recorded["reason"])
+
+    def test_stopping_a_codex_turn_after_a_retry_keeps_its_account_ready(self) -> None:
+        self.log_in()
+        session = self.runner.create_session("codex", "gpt-6-sol", "high")
+        turn = self.runner.send(session.session_id, "RECONNECT then SLEEP")
+        pids = self.log.with_name(self.log.name + ".pids")
+        eventually(pids.exists, "Codex did not continue after its retry")
+
+        self.runner.stop(session.session_id)
+        stopped = self.runner.wait(session.session_id, turn.seq, SETTLE_SECONDS)
+
+        self.assertEqual(stopped.state, po_store.INTERRUPTED)
+        self.assertEqual(HeadHealth(None, self.data).red_resources(), {})
 
     def test_a_server_error_move_is_a_notice(self) -> None:
         session_id = self.refuse_codex("unexpected status 503 Service Unavailable")

@@ -1175,6 +1175,13 @@ class PoRunner:
         with self._lock:
             return len(self._live)
 
+    def _can_retry(self, session_id: str, seq: int) -> bool:
+        """Under the admission and runner locks, only an unsettled turn can change providers or resume."""
+        return (
+            self.store.turn(session_id, seq).state == RUNNING
+            and self._pending_outcome(session_id, seq) is None
+        )
+
     def _resume_instead(
         self, session: Session, account: PoAccount, seq: int, code: int, argv: list[str], files: TurnFiles
     ) -> Any | None:
@@ -1189,9 +1196,7 @@ class PoRunner:
         if CLAUDE_SESSION_IN_USE not in self._stderr_tail(files):
             return None
         with self.admission.locked(), self._lock:
-            if self.store.turn(session.session_id, seq).state != RUNNING:
-                return None
-            if self._pending_outcome(session.session_id, seq) is not None:
+            if not self._can_retry(session.session_id, seq):
                 return None
             process = self._launch(session, seq, self.argv(session, files, account, established=True), files)
             live = self._live.get((session.session_id, seq))
@@ -1350,8 +1355,13 @@ class PoRunner:
             return None
         if self.restored_contexts.context(session.session_id) is not None:
             return None
-        already = HeadHealth(None, self.data_dir).red_resources()
-        failure = self._provider_failure(session, account, code, files, start)
+        # Stop kills the process before it commits the interruption. A retry notice in
+        # that process's output is not a provider refusal.
+        with self.admission.locked(), self._lock:
+            if not self._can_retry(session.session_id, seq):
+                return None
+            already = HeadHealth(None, self.data_dir).red_resources()
+            failure = self._provider_failure(session, account, code, files, start)
         if failure is None:
             return None
         choice = self.fallback_choice(session)
@@ -1369,9 +1379,7 @@ class PoRunner:
             return None
         cli, model, effort, joined = target
         with self.admission.locked(), self._lock:
-            if self.store.turn(session.session_id, seq).state != RUNNING:
-                return None
-            if self._pending_outcome(session.session_id, seq) is not None:
+            if not self._can_retry(session.session_id, seq):
                 return None
             if prompt is None:
                 try:
