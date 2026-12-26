@@ -634,8 +634,7 @@ class DispatcherHeadWatchdogTests(DispatcherRuntimeCase, unittest.TestCase):
         self._rewind_wait("worker", seconds=60)
         self.host.worker_status_error = HostError("another inventory failure")
         self.assertEqual(self.tick()["action"], "worker-unobserved-wait-escalated")
-        comments = self.reader.show("ummanu-510")["comments"]
-        self.assertEqual(sum("NOT stopped or replaced" in row["body"] for row in comments), 1)
+        self.assertEqual(self._operator_escalations(), 1)
 
     def test_worker_mismatch_checks_the_journal_and_escalates_once(self) -> None:
         self.start_dispatcher()
@@ -649,8 +648,6 @@ class DispatcherHeadWatchdogTests(DispatcherRuntimeCase, unittest.TestCase):
         self._check_mismatched_head("review")
 
     def _check_mismatched_head(self, kind: str) -> None:
-        from ummanu.runtime.head.local_pty import journal
-
         self.tick()
         calls = len(self.host.calls)
         status = {"identity_mismatch": True, "known": True, "live": True}
@@ -660,8 +657,21 @@ class DispatcherHeadWatchdogTests(DispatcherRuntimeCase, unittest.TestCase):
         for _ in range(2):
             self.assertEqual(self.tick()["action"], f"{kind}-unobserved-wait-escalated")
             self._rewind_wait(kind, seconds=60)
-        comments = self.reader.show("ummanu-510")["comments"]
-        self.assertEqual(sum("NOT stopped or replaced" in row["body"] for row in comments), 1)
+        self.assertEqual(self._operator_escalations(), 1)
+
+        run_id = self._record_exit(kind)
+        outcome = self.tick()
+        self.assertEqual(outcome["action"], f"{kind}-unobserved-wait-escalated")
+        self.assertIn("run-exited", outcome["reason"])
+        self.assertEqual(self._operator_escalations(), 1)
+        record = self.runtime.production_state.load()["records"]["ummanu-510"]
+        self.assertEqual(record[f"{kind}_vitality_episode"]["verdict"], "dead")
+        self.assertEqual(record[f"{kind}_head_run"]["run_id"], run_id)
+        for call in self.host.calls[calls:]:
+            self.assertFalse(call.startswith(("stop", "restart", "launch", "nudge")), call)
+
+    def _record_exit(self, kind: str) -> str:
+        from ummanu.runtime.head.local_pty import journal
 
         record = self.runtime.production_state.load()["records"]["ummanu-510"]
         run_id = record[f"{kind}_head_run"]["run_id"]
@@ -670,12 +680,56 @@ class DispatcherHeadWatchdogTests(DispatcherRuntimeCase, unittest.TestCase):
         with journal.JournalWriter(path, run_id) as writer:
             writer.append(journal.RUN_STARTED, head_pid=os.getpid())
             writer.append(journal.RUN_EXITED, signal=15, exit_code=None)
-        self.assertIn("run-exited", self.tick()["reason"])
-        record = self.runtime.production_state.load()["records"]["ummanu-510"]
-        self.assertEqual(record[f"{kind}_vitality_episode"]["verdict"], "dead")
-        self.assertEqual(record[f"{kind}_head_run"]["run_id"], run_id)
+        return run_id
+
+    def _escalations_for_exited_run(self, kind: str) -> int:
+        self.tick()
+        self._record_exit(kind)
+        before = self._operator_escalations()
+        calls = len(self.host.calls)
+        setattr(self.host, f"{kind}_status_result", {"identity_mismatch": True, "known": True, "live": True})
+        self.assertEqual(self.tick()["action"], f"{kind}-heartbeat-identity-mismatch")
+        self.assertEqual(self._operator_escalations(), before)
+        self._rewind_wait(kind, seconds=stall_seconds(kind) + 60)
+        for _ in range(2):
+            outcome = self.tick()
+            self.assertEqual(outcome["action"], f"{kind}-unobserved-wait-escalated")
+            self.assertIn("run-exited", outcome["reason"])
         for call in self.host.calls[calls:]:
             self.assertFalse(call.startswith(("stop", "restart", "launch", "nudge")), call)
+        return self._operator_escalations()
+
+    def _operator_escalations(self) -> int:
+        comments = self.reader.show("ummanu-510")["comments"]
+        return sum("NOT stopped or replaced" in row["body"] for row in comments)
+
+    def test_worker_mismatch_escalates_each_exited_run_in_the_same_attempt(self) -> None:
+        self.start_dispatcher()
+        self.tick()
+        first = self._escalations_for_exited_run("worker")
+        self.host.worker_status_result = None
+        self.assertEqual(self.tick()["action"], "worker-respawned")
+        second = self._escalations_for_exited_run("worker")
+        self.assertEqual((first, second), (1, 2))
+
+    def test_reviewer_mismatch_escalates_an_exited_run(self) -> None:
+        self.start_dispatcher()
+        self._run_worker_to_validate()
+        self.assertEqual(self.tick()["action"], "review-started")
+        self.assertEqual(self._escalations_for_exited_run("review"), 1)
+
+    def test_changed_ceiling_keeps_one_operator_comment(self) -> None:
+        self.start_dispatcher()
+        self.tick()
+        self.tick()
+        self.host.worker_status_error = HostError("terminal list unavailable")
+        self._rewind_wait("worker", seconds=600)
+        for ceiling in ("300", "450"):
+            with mock.patch.dict(os.environ, {"UMMANU_WORKER_REPORT_STALL_SECONDS": ceiling}):
+                outcome = self.tick()
+            self.assertEqual(outcome["action"], "worker-unobserved-wait-escalated")
+            self.assertIn(f"ceiling {ceiling}s", outcome["reason"])
+        self.assertEqual(self._operator_escalations(), 1)
 
     def test_runtime_inventory_failure_is_degraded_not_a_head_death(self) -> None:
         self.start_dispatcher()
@@ -714,7 +768,7 @@ class DispatcherHeadWatchdogTests(DispatcherRuntimeCase, unittest.TestCase):
         self.assertEqual(result["status"], "degraded")
         last = self.reader.show("ummanu-510")["comments"][-1]["body"]
         self.assertIn("NOT stopped or replaced", last)
-        self.assertIn(f"outer ceiling {stall_seconds('worker')}s", last)
+        self.assertIn(f"ceiling {stall_seconds('worker')}s", result["reason"])
 
     def test_dead_worker_is_respawned_once_then_escalated(self) -> None:
         self.start_dispatcher()

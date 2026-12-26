@@ -1965,9 +1965,11 @@ keeps the output fallback; a live mismatch is degraded and never authorizes a cl
 adoption or replacement. The raw command override has no heartbeat and stays on output checks.
 
 On a live mismatch the dispatcher still reads the recorded run's journal. A recorded exit proves
-that run ended, without authorising action against the live process. With no such proof, or when
-nothing can observe the head, the wait ceiling brings one operator comment per cycle. A launch
-timestamp alone does not count as observed terminal output.
+that run ended, without authorising action against the live process. With or without a recorded exit,
+a mismatch that lasts past the wait ceiling brings one operator comment per cycle. The same bound
+applies when nothing can observe the head. The tick reports the current ceiling and evidence, so a
+change to either leaves the comment intact. A launch timestamp alone does not count as observed
+terminal output.
 
 Every fresh progress signal restarts the waiting window, so a ceiling measures silence, not task age. A
 head that printed nothing since launch gets the short first-output window; TUI heads on an alternate

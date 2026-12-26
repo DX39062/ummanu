@@ -150,13 +150,12 @@ def wait_watchdog(
                 runtime, task, record, records, payload, {"run_end": end}, kind=kind, now=now,
             )
             reason += f"; the head's run has ended ({end.describe()})"
-        else:
-            escalation = _escalate_unobservable_wait(
-                runtime, task, record, records, payload, attempt_id,
-                kind=kind, now=now, ceiling=_stall_seconds(kind), runtime_reason=reason,
-            )
-            if escalation is not None:
-                return escalation
+        escalation = _escalate_unobservable_wait(
+            runtime, task, record, records, payload, attempt_id,
+            kind=kind, now=now, ceiling=_stall_seconds(kind), runtime_reason=reason,
+        )
+        if escalation is not None:
+            return escalation
         return _wait_outcome(
             status="degraded",
             kind=kind,
@@ -512,23 +511,22 @@ def _escalate_unobservable_wait(
         return None
     if now - waiting_since < ceiling:
         return None
-    # The request id names the wait cycle. Changing measurements belong only in the tick outcome.
+    # An exit can surface or the ceiling can change mid-cycle. Keep the request
+    # payload stable and put the current evidence and timings in the tick outcome.
     seconds = int(now - waiting_since)
     ref = task["ref"]
-    detail = f"; {runtime_reason}" if runtime_reason else ""
     runtime.writer.comment(
         role="dispatcher",
         actor=runtime.owner,
         reference=ref,
         body=(
-            f"Dispatcher wait watchdog ({kind}): nothing could observe this head "
-            f"within the outer ceiling {ceiling}s. The head was NOT stopped or replaced: no "
-            "evidence earned that. Escalating to the operator; the card keeps "
-            "waiting until someone looks or the head becomes observable again."
+            f"Dispatcher wait watchdog ({kind}): the wait reached its outer ceiling. "
+            "The head was NOT stopped or replaced. The card is still waiting. "
+            "Please check the recorded run and the live process before intervening."
         ),
         request_id=_attempt_request_id(
             record.attempt_id or attempt_id,
-            f"{kind}-unobserved-wait",
+            f"{kind}-wait-ceiling",
             ref,
             _wait_cycle_token(record),
         ),
@@ -540,8 +538,8 @@ def _escalate_unobservable_wait(
         attempt_id=attempt_id,
         action=f"{kind}-unobserved-wait-escalated",
         reason=(
-            f"nothing could observe the head for {seconds}s "
-            f"(ceiling {ceiling}s); escalated to the operator, head untouched{detail}"
+            f"waited {seconds}s (ceiling {ceiling}s), escalated to the operator, head untouched. "
+            f"{runtime_reason or 'No observation available'}"
         ),
     )
 
