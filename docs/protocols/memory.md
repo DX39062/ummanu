@@ -38,6 +38,10 @@ Writer operations require an actor and go through the journal protocol; direct e
 trail. `reindex` changes only the derived index and must not overlap another index writer. Model and
 dimension come from instance configuration.
 
+The memory service checks for changes from the start of each successful indexing pass. A fact written
+during startup is picked up on the next poll. If the model or index cannot load, the service retries
+at the same interval without waiting for another write.
+
 Facts whose owner needs product-owner judgment use the `review:po` scope
 (`state/memory/facts/po-review`): a triage basket, not operational truth. Entries carry the
 `pending-review` tag, their source sprint/session and candidate project scopes. Interactive PO, curator
