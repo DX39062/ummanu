@@ -716,31 +716,24 @@ def bootstrap_index() -> int | None:
 
 
 def start_background_bootstrap() -> None:
-    def loop():
-        try:
-            n = bootstrap_index()
-            if n is not None:
-                print(
-                    f"memory-mcp ready: model={MODEL} dim={DIM} db={DB_PATH} port={PORT} "
-                    f"facts={n} canon={CANON} export={CANON_EXPORT} watch={WATCH_INTERVAL}s",
-                    flush=True,
-                )
-        finally:
-            start_canon_watcher()
-
-    threading.Thread(target=loop, name="bootstrap-index", daemon=True).start()
-
-
-def start_canon_watcher() -> None:
-    """Background thread: update the index whenever the canon changes on disk."""
+    """Reconcile on startup and poll from the last successful snapshot."""
 
     def loop():
-        last = canon_signature()
+        last = None
         while True:
-            time.sleep(WATCH_INTERVAL)
             try:
+                # A write during indexing must still count as a change on the next poll.
                 sig = canon_signature()
-                if sig != last:
+                if not search_ready():
+                    n = bootstrap_index()
+                    if n is not None:
+                        last = sig
+                        print(
+                            f"memory-mcp ready: model={MODEL} dim={DIM} db={DB_PATH} port={PORT} "
+                            f"facts={n} canon={CANON} export={CANON_EXPORT} watch={WATCH_INTERVAL}s",
+                            flush=True,
+                        )
+                elif sig != last:
                     result = update_index()
                     n = result["parity"]["indexed"]
                     mark_search_ready()
@@ -753,6 +746,7 @@ def start_canon_watcher() -> None:
                     )
             except Exception as e:  # noqa: BLE001 - Reconciliation failures must leave the watcher running.
                 print(f"memory-mcp: watcher error: {e}", flush=True)
+            time.sleep(WATCH_INTERVAL)
 
     threading.Thread(target=loop, name="canon-watcher", daemon=True).start()
 

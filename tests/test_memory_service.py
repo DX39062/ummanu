@@ -232,11 +232,51 @@ class IncrementalMemoryIndexTests(unittest.TestCase):
         update_index.assert_called_once_with()
         self.assertEqual(self.calls, [])
 
+    def run_one_watch_interval(self, *loads):
+        # Run the background work inline and stop at the second sleep.
+        with (
+            mock.patch.object(memory_service, "CANON", self.canon),
+            mock.patch.object(memory_service, "CANON_EXPORT", self.export),
+            mock.patch.object(memory_service, "DB_PATH", str(self.db)),
+            mock.patch.object(memory_service, "MODEL", "test-model"),
+            mock.patch.object(memory_service, "DIM", 4),
+            mock.patch.object(memory_service, "_embedder", None),
+            mock.patch.object(memory_service, "load_text_embedding", side_effect=loads),
+            mock.patch.object(memory_service.threading, "Thread") as thread,
+            mock.patch.object(memory_service.time, "sleep", side_effect=[None, StopIteration]),
+        ):
+            thread.return_value.start.side_effect = lambda: thread.call_args.kwargs["target"]()
+            with self.assertRaises(StopIteration):
+                memory_service.start_background_bootstrap()
+            return memory_service.search_ready()
+
+    def test_watcher_indexes_a_fact_written_during_the_first_build(self):
+        self.write_export([("global/a", "alpha")])
+
+        def embed(texts):
+            if not self.calls:
+                self.write_export([("global/a", "alpha"), ("global/b", "bravo")])
+            return [self.embed(text) for text in texts]
+
+        model = mock.Mock()
+        model.embed.side_effect = embed
+        self.assertTrue(self.run_one_watch_interval(model))
+        self.assertEqual(set(self.rows()), {"global/a", "global/b"})
+
+    def test_watcher_retries_a_failed_model_load_without_a_write(self):
+        self.write_export([("global/a", "alpha")])
+        model = mock.Mock()
+        model.embed.side_effect = lambda texts: [self.embed(text) for text in texts]
+        self.assertTrue(self.run_one_watch_interval(RuntimeError("model unavailable"), model))
+        self.assertEqual(set(self.rows()), {"global/a"})
+
     def test_embedder_uses_configured_persistent_cache_and_thread_limit(self):
         fake_embedding = mock.Mock()
         with (
             mock.patch.object(memory_service, "_embedder", None),
-            mock.patch.object(memory_service, "load_text_embedding", return_value=fake_embedding) as embedding,
+            mock.patch.object(
+                memory_service, "load_text_embedding", return_value=fake_embedding
+            ) as embedding,
             mock.patch.object(memory_service, "MODEL", "test-model"),
             mock.patch.object(memory_service, "MODEL_CACHE_DIR", self.root / "fastembed-cache"),
             mock.patch.object(memory_service, "THREADS", 1),
